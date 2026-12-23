@@ -1,0 +1,250 @@
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Boyardz Stems</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#090d18;color:#f5f7ff;font-family:Arial,sans-serif}
+header{padding:25px 20px;border-bottom:1px solid #263047}
+.wrap{max-width:900px;margin:auto;padding:22px}
+.logo{font-size:25px;font-weight:800;letter-spacing:2px}
+.logo span{color:#55d6a2}
+.sub{color:#8995ad;font-size:13px;margin-top:7px}
+.card{background:#121a2b;border:1px solid #293650;border-radius:17px;padding:22px;margin:20px 0}
+h2{font-size:19px;margin:0 0 15px}
+.upload{border:2px dashed #405475;border-radius:14px;padding:35px 15px;text-align:center;background:#0d1525}
+.upload input{display:none}
+.upload label{display:block;cursor:pointer}
+.upload strong{display:block;margin:12px}
+button,.btn{background:#36c995;color:#06150f;border:0;border-radius:10px;padding:13px 18px;font-weight:bold;cursor:pointer}
+button:disabled{opacity:.4;cursor:not-allowed}
+.secondary{background:#26354e;color:white}
+.status{color:#aebbd1;font-size:14px;margin-top:15px;line-height:1.6}
+.progress{height:7px;background:#26354e;border-radius:20px;overflow:hidden;margin-top:15px}
+.bar{height:100%;width:0;background:#36c995;transition:width .3s}
+.stems{display:grid;grid-template-columns:repeat(2,1fr);gap:13px}
+.stem{background:#0d1525;padding:16px;border:1px solid #293650;border-radius:12px}
+.stem h3{margin:0 0 12px;font-size:16px}
+.stem audio{width:100%;height:38px}
+.stem a{display:inline-block;margin-top:12px;color:#55d6a2;text-decoration:none;font-weight:bold;font-size:13px}
+.actions{display:flex;gap:10px;flex-wrap:wrap;margin-top:18px}
+.small{font-size:12px;color:#8290a9}
+#results{display:none}
+@media(max-width:550px){.stems{grid-template-columns:1fr}.wrap{padding:14px}.card{padding:16px}}
+</style>
+</head>
+<body>
+<header>
+ <div class="wrap" style="padding:0 20px">
+  <div class="logo">BOYARDZ <span>STEMS</span></div>
+  <div class="sub">AI AUDIO SEPARATION STUDIO</div>
+ </div>
+</header>
+
+<main class="wrap">
+ <section class="card">
+  <h2>Separate your music</h2>
+  <div class="upload">
+   <label for="audioFile">
+    <div style="font-size:42px">🎵</div>
+    <strong id="fileName">Choose your MP3 or audio file</strong>
+    <span class="small">MP3, WAV, M4A, FLAC or OGG</span>
+   </label>
+   <input type="file" id="audioFile" accept=".mp3,.wav,.m4a,.flac,.ogg,audio/*">
+  </div>
+  <div class="actions">
+   <button id="splitBtn" disabled onclick="separateAudio()">✂ SEPARATE STEMS</button>
+   <button class="secondary" onclick="resetApp()">Reset</button>
+  </div>
+  <div class="status" id="status">Checking connection...</div>
+  <div class="progress"><div class="bar" id="bar"></div></div>
+ </section>
+
+ <section class="card">
+  <h2>Your separation</h2>
+  <p class="small">Four individual audio tracks will appear here.</p>
+  <div id="results">
+   <div class="stems" id="stemList"></div>
+   <div class="actions">
+    <button onclick="downloadZip()">⬇ Download All ZIP</button>
+   </div>
+  </div>
+ </section>
+
+ <section class="card">
+  <h2>How it works</h2>
+  <p class="small">1. Upload your audio file.</p>
+  <p class="small">2. Press Separate Stems.</p>
+  <p class="small">3. Wait for Demucs AI processing.</p>
+  <p class="small">4. Listen and download each separated track.</p>
+ </section>
+ <p class="small" style="text-align:center">BOYARDZ STUDIO © 2026</p>
+</main>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
+<script>
+const API = "https://boyardz-demucs-server.onrender.com";
+
+const fileInput = document.getElementById("audioFile");
+const splitBtn = document.getElementById("splitBtn");
+const statusBox = document.getElementById("status");
+const bar = document.getElementById("bar");
+
+let selectedFile = null;
+let stemFiles = {};
+
+async function checkServer(){
+ try{
+  const response = await fetch(API + "/health");
+  if(!response.ok) throw new Error("Server unavailable");
+  const data = await response.json();
+  statusBox.textContent = "🟢 Connected to Demucs AI Server";
+ }catch(error){
+  statusBox.textContent = "🔴 Cannot connect to server. Please check Render deployment.";
+ }
+}
+checkServer();
+
+fileInput.addEventListener("change",()=>{
+ selectedFile = fileInput.files[0];
+ if(!selectedFile)return;
+
+ document.getElementById("fileName").textContent = selectedFile.name;
+ splitBtn.disabled = false;
+ statusBox.textContent = "Audio ready for separation.";
+});
+
+async function separateAudio(){
+ if(!selectedFile)return;
+
+ splitBtn.disabled = true;
+ document.getElementById("results").style.display = "none";
+ statusBox.textContent = "Uploading audio... Please wait.";
+ bar.style.width = "10%";
+
+ const formData = new FormData();
+ formData.append("file",selectedFile);
+
+ try{
+  bar.style.width = "25%";
+  statusBox.textContent = "AI is separating your instruments. This may take several minutes.";
+
+  const response = await fetch(API + "/separate",{
+   method:"POST",
+   body:formData
+  });
+
+  const data = await response.json();
+
+  if(!response.ok){
+   throw new Error(data.detail || "Separation failed");
+  }
+
+  stemFiles = {};
+
+  const names = {
+   vocals:"Vocals",
+   drums:"Drums",
+   bass:"Bass",
+   other:"Other Instruments"
+  };
+
+  const icons = {
+   vocals:"🎤",
+   drums:"🥁",
+   bass:"🎸",
+   other:"🎹"
+  };
+
+  const list = document.getElementById("stemList");
+  list.innerHTML = "";
+
+  for(const key of ["vocals","drums","bass","other"]){
+   if(!data.stems[key])continue;
+
+   const url = new URL(data.stems[key],API).href;
+   stemFiles[key] = url;
+
+   const item = document.createElement("div");
+   item.className = "stem";
+
+   const heading = document.createElement("h3");
+   heading.textContent = icons[key] + " " + names[key];
+
+   const audio = document.createElement("audio");
+   audio.controls = true;
+   audio.preload = "none";
+   audio.src = url;
+
+   const download = document.createElement("a");
+   download.href = url;
+   download.download = key + ".wav";
+   download.textContent = "⬇ Download " + names[key];
+
+   item.append(heading,audio,download);
+   list.appendChild(item);
+  }
+
+  if(Object.keys(stemFiles).length !== 4){
+   throw new Error("Not all four stems were returned.");
+  }
+
+  document.getElementById("results").style.display = "block";
+  statusBox.textContent = "✅ Separation completed successfully!";
+  bar.style.width = "100%";
+
+ }catch(error){
+  statusBox.textContent = "❌ Error: " + error.message;
+  bar.style.width = "0";
+ }finally{
+  splitBtn.disabled = !selectedFile;
+ }
+}
+
+async function downloadZip(){
+ if(!Object.keys(stemFiles).length)return;
+ if(typeof JSZip === "undefined"){
+  statusBox.textContent = "ZIP library unavailable. Download stems individually.";
+  return;
+ }
+
+ try{
+  statusBox.textContent = "Preparing ZIP download...";
+  const zip = new JSZip();
+
+  for(const [name,url] of Object.entries(stemFiles)){
+   const response = await fetch(url);
+   if(!response.ok)throw new Error("Could not download " + name);
+   zip.file(name + ".wav",await response.blob());
+  }
+
+  const blob = await zip.generateAsync({type:"blob"});
+  const link = document.createElement("a");
+  link.href = URL.createObjectURL(blob);
+  link.download = "Boyardz-Stems.zip";
+  link.click();
+  URL.revokeObjectURL(link.href);
+
+  statusBox.textContent = "✅ ZIP downloaded!";
+ }catch(error){
+  statusBox.textContent = "ZIP error: " + error.message;
+ }
+}
+
+function resetApp(){
+ selectedFile = null;
+ stemFiles = {};
+ fileInput.value = "";
+ document.getElementById("fileName").textContent = "Choose your MP3 or audio file";
+ document.getElementById("results").style.display = "none";
+ document.getElementById("stemList").innerHTML = "";
+ splitBtn.disabled = true;
+ bar.style.width = "0";
+ statusBox.textContent = "Ready for a new audio file.";
+}
+</script>
+</body>
+</html>
