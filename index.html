@@ -246,5 +246,18 @@ function resetApp(){
  statusBox.textContent = "Ready for a new audio file.";
 }
 </script>
-</body>
+<!-- BOYARDZ SUPABASE -->
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/dist/umd/supabase.js"></script>
+
+<script>
+const SUPABASE_URL = "https://ecfbvbowihoodxhocoly.supabase.co";
+const SUPABASE_KEY = "sb_publishable_JuvehXr0FcRXzuA9LL4dSQ_xmpBuHOL";
+
+window.boyardzSupabase = window.supabase.createClient(
+  SUPABASE_URL,
+  SUPABASE_KEY
+);
+
+console.log("Boyardz Supabase Connected!");
+</script></body>
 </html>
