@@ -1,46 +1,141 @@
-import os, uuid, shutil, subprocess
+import os
+import uuid
+import shutil
+import urllib.request
 from pathlib import Path
+
+import replicate
 from fastapi import FastAPI, UploadFile, File, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
+from starlette.concurrency import run_in_threadpool
 
-BASE=Path(__file__).parent
-UPLOADS=BASE/'uploads'; OUTPUTS=BASE/'outputs'
-UPLOADS.mkdir(exist_ok=True); OUTPUTS.mkdir(exist_ok=True)
-app=FastAPI(title='Boyardz Stem Separation API')
-origins=os.getenv('CORS_ORIGINS','*').split(',')
-app.add_middleware(CORSMiddleware,allow_origins=origins,allow_methods=['*'],allow_headers=['*'])
-app.mount('/files',StaticFiles(directory=OUTPUTS),name='files')
+BASE = Path("/tmp/boyardz")
+UPLOADS = BASE / "uploads"
+OUTPUTS = BASE / "outputs"
 
-@app.get('/health')
-def health(): return {'status':'ok','engine':'Demucs','stems':['vocals','drums','bass','other']}
+UPLOADS.mkdir(parents=True, exist_ok=True)
+OUTPUTS.mkdir(parents=True, exist_ok=True)
 
-@app.post('/separate')
-async def separate(file: UploadFile=File(...)):
-    suffix=Path(file.filename or 'audio.mp3').suffix.lower()
-    if suffix not in {'.mp3','.wav','.m4a','.flac','.ogg'}: raise HTTPException(400,'Unsupported audio format')
-    job=uuid.uuid4().hex; src=UPLOADS/f'{job}{suffix}'; dest=OUTPUTS/job; dest.mkdir(parents=True,exist_ok=True)
+app = FastAPI(title="Boyardz Stem Separation API")
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=os.getenv("CORS_ORIGINS", "*").split(","),
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+app.mount("/files", StaticFiles(directory=OUTPUTS), name="files")
+
+MAX_UPLOAD = 100 * 1024 * 1024
+
+@app.get("/")
+def home():
+    return {"status": "ok", "service": "Boyardz Stem Server"}
+
+@app.get("/health")
+def health():
+    return {
+        "status": "ok",
+        "engine": "Replicate",
+        "stems": ["vocals", "drums", "bass", "other"]
+    }
+
+def run_separation(source, destination):
+    with open(source, "rb") as audio:
+        result = replicate.run(
+            "cjwbw/demucs",
+            input={
+                "audio": audio,
+                "model_name": "htdemucs",
+                "output_format": "mp3",
+                "mp3_bitrate": 320,
+                "shifts": 1,
+                "overlap": 0.25,
+                "clip_mode": "rescale"
+            }
+        )
+
+    if not isinstance(result, dict):
+        raise RuntimeError("Unexpected Replicate output")
+
+    saved = {}
+
+    for name, file_output in result.items():
+        if name not in ["vocals", "drums", "bass", "other"]:
+            continue
+
+        target = destination / f"{name}.mp3"
+
+        if hasattr(file_output, "read"):
+            data = file_output.read()
+        else:
+            with urllib.request.urlopen(str(file_output), timeout=180) as response:
+                data = response.read()
+
+        with open(target, "wb") as output:
+            output.write(data)
+
+        saved[name] = f"/files/{destination.name}/{name}.mp3"
+
+    if len(saved) != 4:
+        raise RuntimeError("Not all four stems were returned")
+
+    return saved
+
+@app.post("/separate")
+async def separate(file: UploadFile = File(...)):
+    if not os.getenv("REPLICATE_API_TOKEN"):
+        raise HTTPException(500, "Replicate API token is missing")
+
+    suffix = Path(file.filename or "audio.mp3").suffix.lower()
+
+    if suffix not in [".mp3", ".wav", ".m4a", ".flac", ".ogg"]:
+        raise HTTPException(400, "Unsupported audio format")
+
+    job_id = uuid.uuid4().hex
+    source = UPLOADS / f"{job_id}{suffix}"
+    destination = OUTPUTS / job_id
+    destination.mkdir(parents=True, exist_ok=True)
+
+    size = 0
+
     try:
-        with src.open('wb') as f: shutil.copyfileobj(file.file,f)
-        # Standard Demucs 4-stem separation. Processing requires CPU/GPU and model download on first run.
-        proc=subprocess.run(['python','-m','demucs','-n','htdemucs','--out',str(dest),str(src)],capture_output=True,text=True,timeout=60*60)
-        if proc.returncode!=0: raise RuntimeError(proc.stderr[-3000:] or proc.stdout[-3000:])
-        # Demucs writes: output/htdemucs/<trackname>/<stem>.wav
-        track_dir=dest/'htdemucs'/src.stem
-        if not track_dir.exists():
-            candidates=list(dest.glob('**/vocals.wav'))
-            if not candidates: raise RuntimeError('Demucs completed but output stems were not found')
-            track_dir=candidates[0].parent
-        stems={}
-        for name in ['vocals','drums','bass','other']:
-            path=track_dir/f'{name}.wav'
-            if path.exists(): stems[name]=f'/files/{job}/htdemucs/{src.stem}/{name}.wav'
-        if len(stems)<4: raise RuntimeError('Not all expected stems were produced')
-        return {'job_id':job,'stems':stems,'format':'wav','model':'htdemucs'}
-    except subprocess.TimeoutExpired:
-        raise HTTPException(504,'Audio processing timed out. Try a shorter file.')
-    except Exception as e:
-        raise HTTPException(500,str(e))
+        with open(source, "wb") as saved_file:
+            while True:
+                chunk = await file.read(1024 * 1024)
+                if not chunk:
+                    break
+
+                size += len(chunk)
+
+                if size > MAX_UPLOAD:
+                    raise HTTPException(413, "Maximum upload size is 100 MB")
+
+                saved_file.write(chunk)
+
+        stems = await run_in_threadpool(
+            run_separation, source, destination
+        )
+
+        return {
+            "job_id": job_id,
+            "status": "completed",
+            "engine": "Replicate",
+            "format": "mp3",
+            "stems": stems,
+            "files": stems
+        }
+
+    except HTTPException:
+        shutil.rmtree(destination, ignore_errors=True)
+        raise
+
+    except Exception as error:
+        shutil.rmtree(destination, ignore_errors=True)
+        raise HTTPException(500, str(error))
+
     finally:
-        try: src.unlink(missing_ok=True)
-        except: pass
+        source.unlink(missing_ok=True)
+        await file.close()
